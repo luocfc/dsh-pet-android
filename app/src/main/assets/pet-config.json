@@ -262,7 +262,9 @@
         {
           "name": "a019",
           "minDist": 120,
-          "maxDist": 320
+          "maxDist": 320,
+          "leadSec": 1.75,
+          "tailSec": 4.8
         }
       ]
     },

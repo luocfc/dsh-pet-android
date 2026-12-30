@@ -74,7 +74,9 @@
     <string name="shake_title">摇一摇甩出</string>
     <string name="shake_hint">猛甩一下手机，她会被甩出去——走完整抛体物理（撞边反弹、落地摩擦、振动反馈）。</string>
     <string name="haptic_title">振动反馈</string>
-    <string name="haptic_hint">落地时重震一下、撞墙轻震一下（真马达，可关）。</string>
+    <string name="haptic_hint">落地时重震一下、撞墙轻震一下（默认关）。</string>
+    <string name="battery_title">电池感知</string>
+    <string name="battery_hint">开始充电、充满电或电量低于 15% 时冒一句台词（默认关）。</string>
 
     <string name="weather_title">天气（需联网）</string>
     <string name="weather_hint">打开后才会用 Open-Meteo（免 API key）查你填的城市并冒泡说句天气，30 分钟一次；关着时本 App 依然零网络。</string>

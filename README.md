@@ -1,7 +1,7 @@
 # 大肥鱼桌宠 · Android
 
 把电脑端插件 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 移植成**安卓悬浮桌宠**：
-宠物住在桌面上（不是住在某个 App 里），完全离线。
+宠物住在桌面上（不是住在某个 App 里），默认完全离线。
 
 - ✅ 全量 **106 段**透明动画（待机 / 转向 / 拖拽 / 5 种点击回应 / 3 种移动 / 5 大类随机动作）
 - ✅ 点击 Q 弹回应、拖拽过阻尼弹簧跟手、甩抛抛物线 + 撞边反弹 + 地面摩擦
@@ -15,19 +15,24 @@
 - ✅ **后台保活**（默认开）：从「最近任务」隐藏，手滑清后台不会划掉，被系统杀掉会自动回来
 - ✅ 大小可调（80–360dp）、开机自启
 - ❌ 没有 AI 对话 / 余额 / 系统级通知（这些需要 DSH 的模型与账号服务）
-- ✅ **默认零网络权限**：不开任何开关时不联网、不消耗流量（见下条「天气」）
-- ✅ **点击只落在身体命中框**：四周透明不再挡下层 App
+- ✅ **默认不联网**：不开「天气」时不联网、不消耗流量
+- ✅ **触摸区贴合身体**：四周透明区域的触摸会落到下层 App
 - ✅ **漫游时跑步动画与位移同步**，朝向与行进方向一致
-- ✅ **v1.9 新玩法**（设置页开关，全部默认关，除振动默认开；社区补丁 by [@super-up2000](https://github.com/super-up2000)）：
-  - **陀螺仪倾斜**：转手腕压低一侧，她就往那侧慢慢滑开（「走开」）；甩抛时重力也随倾斜走
+- ✅ **v1.9 新玩法**（设置页开关全部默认关；社区补丁 by [@super-up2000](https://github.com/super-up2000)）：
+  - **陀螺仪倾斜**：转手腕压低一侧，她就往那侧慢慢走开；甩抛时重力也随倾斜走
   - **摇一摇甩出**：猛甩手机，她会被甩出去（完整抛体物理 + 撞边反弹 + 落地摩擦）
-  - **睡觉系统 + 梦话**：长按菜单「💤 让她睡觉」→ 沉眠 + 随机打哈欠，每 ~45 秒冒一句梦话；点一下惊醒
+  - **睡觉系统 + 梦话**：长按菜单「💤 让她睡觉」→ 打个哈欠后沉眠，每 ~45 秒冒一句梦话；点一下惊醒
   - **投喂小鱼干 + 好感度**：长按菜单「🐟 投喂」→ 播「吃什么」动画，+5 好感（5 秒冷却），每 100 升一级（Lv.0~9），升级冒泡庆祝
-  - **振动反馈**：落地重震、撞墙轻震（真实马达，可关）
+  - **振动反馈**：落地重震、撞墙轻震（真实马达）
   - **天气（opt-in 联网）**：开「天气」并填城市后，才用 [Open-Meteo](https://open-meteo.com/)（免 API key、无遥测）30 分钟查一次并冒泡说句天气
-  - **电池感知**：充电 / 满电 / 低电量（≤15%）状态切换时自动冒一句
+  - **电池感知**：充电 / 满电 / 低电量（≤15%）状态切换时冒一句
 
 ## 下载安装
+
+本仓库的安装包由 GitHub Actions 构建：打开 Actions 里最近一次成功的 `build-apk`，
+在页面底部 Artifacts 下载 `dsh-pet-debug-apk`，解压后安装其中的 APK（480p / 24fps）。
+
+以下是上游发布版的说明：
 
 到 [Releases](../../releases) 下载对应的 APK，传到手机安装（需允许「安装未知来源应用」）。
 下面三个版本**功能完全一样**，只差动画素材的分辨率与帧率——按手机新旧挑一个：
@@ -116,9 +121,8 @@ echo "sdk.dir=/path/to/android-sdk" > local.properties
 python tools/verify_webp.py
 ```
 
-CI：把 `ci/build.yml.example` 复制成 `.github/workflows/build.yml` 即可启用
-（push 与 PR 自动还原素材并构建 APK）。GitHub 要求推送 workflow 文件时 token 带
-`workflow` 权限，所以它没有随首次提交一起推上去，需要手动加一次。
+CI：`.github/workflows/build-apk.yml` 在每次 push 或手动触发时还原素材（有缓存）、
+跑单元测试、构建 debug APK 并上传为 artifact。上游 `dsh-pet` 版本固定在该文件的 `DSH_PET_VERSION`。
 
 ## 代码结构
 
@@ -128,6 +132,9 @@ app/src/main/java/com/dshpet/android/
 ├─ PetService.kt     前台服务：悬浮窗管理 + 帧循环 + 长按动作菜单
 ├─ Pet.kt            单只宠物：动画链 + 触摸 + 物理 + 漫游 + 长按
 ├─ Physics.kt        dsh-pet physics.ts 的逐行移植
+├─ Motion.kt         走位规划、朝向镜像、悬浮窗贴合计算
+├─ Sensors.kt        倾斜与摇一摇
+├─ Weather.kt        天气查询（opt-in）
 ├─ PetConfig.kt      pet-config.json 解析
 ├─ Prefs.kt          尺寸 / 开关
 ├─ Diag.kt           自诊断（异常落盘 + 界面显示，避免无声闪退）
@@ -135,6 +142,7 @@ app/src/main/java/com/dshpet/android/
 └─ BootReceiver.kt   开机恢复
 tools/
 ├─ build-assets.mjs          素材转码（跨平台统一排序）
+├─ sprite-bounds.mjs         量取每段动画的可见范围
 ├─ gen-config.mjs            插件配置 → 手机配置（含中文动画名）
 ├─ fetch-and-transcode.*     一键还原素材
 └─ verify_webp.py            素材校验
@@ -142,6 +150,8 @@ tools/
 
 ## 已知限制 / 可以贡献的方向
 
+- **触摸区仍是矩形**：窗口贴合当前动画的可见范围，矩形四角的少量透明像素仍会接收触摸；
+  放烟花这类铺满画面的特效播放期间，窗口会临时变大。
 - **多开没有 UI**：需要在 `pet-config.json` 的 `pets` 数组里加条目。
 - **没有右键菜单**（用长按替代），动作菜单的分类目前是折叠列表，可以做成二级页面。
 - **画质与体积**：想做「原生 640×360 + 24fps 且体积小」，需要改用
@@ -151,43 +161,45 @@ tools/
 
 ### v1.9.1（2026-12-30）
 
-- **修复漫游不同步 / 朝向反了**（上游 [#3](https://github.com/Tony-Chen-Stark/dsh-pet-android/issues/3) /
-  [#7](https://github.com/Tony-Chen-Stark/dsh-pet-android/issues/7)）：
-  素材默认朝左，朝右才镜像（对齐桌面 `petTransform`）；移动只在动画真正开播后、
-  按 `leadSec`/`tailSec` 窗口平移（对齐桌面 `sampleTimedMove`），跑步动画与位移同步
-- **修复点击穿透**（上游 [#4](https://github.com/Tony-Chen-Stark/dsh-pet-android/issues/4)）：
-  悬浮窗裁到 `HIT_BOX`（640×360 舞台上 200..440 / 50..335），四周透明不再挡下层操作
-- **合并社区 v1.9 功能补丁**（[super-up2000/dsh-pet-android](https://github.com/super-up2000/dsh-pet-android)
-  的 `v19.patch`，感谢 [@super-up2000](https://github.com/super-up2000)）：陀螺仪倾斜 /
-  摇一摇甩出 / 振动 / 天气 / 睡觉梦话 / 投喂好感度 / 电池感知；设置页开关，**全部默认关**
-  （振动默认开，与补丁一致）
-- CI：GitHub Actions 用 runner 预装 / 直装 `sdkmanager` 构建 arm64 debug APK 并上传产物
+- **修复走跑朝向相反**（上游 [#7](https://github.com/Tony-Chen-Stark/dsh-pet-android/issues/7)）：
+  素材原画朝左，旧代码却在向左走时镜像。现在向右走才镜像，朝向由实际位移方向决定，
+  前方没路时直接掉头往回走
+- **修复走跑动画与位移不同步**（上游 [#3](https://github.com/Tony-Chen-Stark/dsh-pet-android/issues/3)）：
+  位移从动画真正开播时计时，并按每段动画各自的 `leadSec`/`tailSec` 进行
+  （「原地左转奔跑」为 1.75s / 4.8s，旧的生成脚本把这两个值丢了）。
+  长按菜单点播的移动动作也会真的走；中途被打断会停在原地换回待机
+- **修复触摸区过大**（上游 [#4](https://github.com/Tony-Chen-Stark/dsh-pet-android/issues/4)）：
+  悬浮窗按每段动画的可见范围（`assets/sprite-bounds.json`）收缩，通常只有原来的三分之一左右，
+  窗外的触摸直接落到下层 App；台词气泡在 Android 12+ 上也能透传触摸
+- **合并社区 v1.9 功能**：来自 [@super-up2000](https://github.com/super-up2000) 的
+  [`v19.patch`](https://github.com/super-up2000/dsh-pet-android/blob/main/v19.patch)，感谢原作者。
+  合入时做了这些调整：所有新开关默认关（振动改为默认关，电池感知补了开关）；
+  睡觉 / 投喂动画按名字查找，避免素材重新编号后播错；倾斜漂移时播放走路动画并加大死区；
+  传感器只在需要时注册，并适配横屏；修正重启后投喂冷却和天气缓存的计时
+- **构建**：`tools/build-assets.mjs` 现在会写入每段动画的真实时长；新增 GitHub Actions 自动构建 APK
 
-### v1.9（2026-11-01）
-
-社区功能补丁原稿（本仓库以 v1.9.1 合入，见上）。Credit: [@super-up2000](https://github.com/super-up2000)。
+### v1.9（2026-11-01，社区补丁，作者 [@super-up2000](https://github.com/super-up2000)）
 
 - **陀螺仪倾斜**（设置页默认关）：加速度计采样 → 低通滤波 → 屏幕系重力向量。
-  开着的两种效果：① 闲置时转手腕压低一侧，宠物朝那侧慢慢「走开」（DRIFT_GAIN/DEAD_ZONE 可调）；
+  开着的两种效果：① 闲置时转手腕压低一侧，宠物朝那侧慢慢「走开」（DRIFT_GAIN 等参数可调）；
   ② 抛掷飞行中重力不再固定向下，随倾斜走。采样没就绪时自动回落固定重力，不会凭空悬浮
 - **摇一摇甩出**（默认关）：高通滤波检测甩动（≥12 m/s²、700ms 冷却），力度映射到初速
   （复用 `throwPower` 与 `MAX_THROW_SPEED`），走完整抛体物理（撞边反弹 + 落地摩擦 + Q 弹）
-- **睡觉系统 + 梦话**：长按菜单「💤 让她睡觉」→ 沉眠循环（a018 原地小憩）里随机插
-  打哈欠 / 挠头，每 ~45 秒冒一句梦话；点她一下或「☀️ 叫醒她」播惊醒动画说句醒话。
+- **睡觉系统 + 梦话**：长按菜单「💤 让她睡觉」→ 先打哈欠，再循环「原地小憩沉眠」，每 ~45 秒冒一句梦话；点她一下或「☀️ 叫醒她」播惊醒动画说句醒话。
   睡觉时其它点播 / 漫游都会先叫醒她
 - **投喂小鱼干 + 好感度**：长按菜单「🐟 投喂」→ 播「吃什么」分类随机一段，+5 好感
   （本地持久化，5 秒冷却），每 100 升一级（Lv.0~9，上限 9），升级 3 秒后冒一句庆祝；
   设置页显示当前等级。台词里 `{food}` / `{lv}` 自动替换
-- **振动反馈**（默认开）：落地重震 35ms、撞墙轻震 14ms（真实马达；无马达机型静默忽略）
+- **振动反馈**（默认关）：落地重震 35ms、撞墙轻震 14ms（真实马达；无马达机型静默忽略）
 - **天气（opt-in 联网）**：设置页开「天气」并填城市后，才用 Open-Meteo（免 key）
   地理编码 + 当前天气，30 分钟一次并写 `files/weather.json` 缓存；关着时 App 依然零网络。
   台词里 `{temp}` / `{desc}` 自动替换
-- **电池感知**：监听 `ACTION_BATTERY_CHANGED`，充电 / 满电 / 低电量（≤15%）状态切换时
+- **电池感知**（默认关）：监听 `ACTION_BATTERY_CHANGED`，充电 / 满电 / 低电量（≤15%）状态切换时
   自动冒一句（2 分钟冷却不刷屏）
 - 台词库新增 9 类内置台词：`sleep` / `wake` / `dream` / `feed` / `feed_up` /
   `battery-charge` / `battery-full` / `battery-low` / `weather`（共 +104 句；battery-* 命名与用户既有
   `battery-low` / `battery-full` 自定义分类保持一致，充电句为 v1.9 新增）
-- 设置页新增开关：陀螺仪倾斜 / 摇一摇甩出 / 振动反馈 / 天气 + 城市输入
+- 设置页新增开关：陀螺仪倾斜 / 摇一摇甩出 / 振动反馈 / 电池感知 / 天气 + 城市输入
 
 ### v1.8.1（2026-10-22）
 
@@ -247,5 +259,6 @@ tools/
   app/src/main/res/drawable-nodpi/whale_selfie.png # 背景立绘（可选）
   ```
 
-  不带这些文件也能构建（音效静音、头像位置留空）。
+  不带这些文件也能构建（音效静音、头像位置由构建脚本自动填透明占位图）。
+- **v1.9 功能**：[@super-up2000](https://github.com/super-up2000)
 - 本项目是社区移植，与 DeepSeek 官方无关。

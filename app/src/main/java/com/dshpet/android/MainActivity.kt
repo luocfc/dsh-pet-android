@@ -51,6 +51,7 @@ class MainActivity : Activity() {
     private lateinit var btnTilt: TextView
     private lateinit var btnShake: TextView
     private lateinit var btnHaptic: TextView
+    private lateinit var btnBattery: TextView
     private lateinit var btnWeather: TextView
     private lateinit var inputWeatherCity: EditText
     private lateinit var btnWeatherCitySave: TextView
@@ -80,6 +81,7 @@ class MainActivity : Activity() {
         btnTilt = findViewById(R.id.btnTilt)
         btnShake = findViewById(R.id.btnShake)
         btnHaptic = findViewById(R.id.btnHaptic)
+        btnBattery = findViewById(R.id.btnBattery)
         btnWeather = findViewById(R.id.btnWeather)
         inputWeatherCity = findViewById(R.id.inputWeatherCity)
         btnWeatherCitySave = findViewById(R.id.btnWeatherCitySave)
@@ -227,8 +229,7 @@ class MainActivity : Activity() {
         }
 
         // ---- v1.9 陀螺仪倾斜 / 摇一摇 / 振动 ----
-        // 倾斜与振动是 spawn 时读进 Pet 的，改了要重建悬浮窗才生效；
-        // 摇一摇是每次甩动实时查 Prefs，立即生效。
+        // 这些开关在 spawn 时读取（传感器与电池监听按需注册），改了要重建才生效。
         btnTilt.setOnClickListener {
             val on = !Prefs.tiltOn(this)
             Prefs.setTiltOn(this, on)
@@ -239,11 +240,18 @@ class MainActivity : Activity() {
             val on = !Prefs.shakeOn(this)
             Prefs.setShakeOn(this, on)
             chipToggle(btnShake, on)
+            reloadIfRunning()
         }
         btnHaptic.setOnClickListener {
             val on = !Prefs.hapticOn(this)
             Prefs.setHapticOn(this, on)
             chipToggle(btnHaptic, on)
+            reloadIfRunning()
+        }
+        btnBattery.setOnClickListener {
+            val on = !Prefs.batteryOn(this)
+            Prefs.setBatteryOn(this, on)
+            chipToggle(btnBattery, on)
             reloadIfRunning()
         }
 
@@ -458,6 +466,7 @@ class MainActivity : Activity() {
         chipToggle(btnTilt, Prefs.tiltOn(this))
         chipToggle(btnShake, Prefs.shakeOn(this))
         chipToggle(btnHaptic, Prefs.hapticOn(this))
+        chipToggle(btnBattery, Prefs.batteryOn(this))
         chipToggle(btnWeather, Prefs.weatherOn(this))
         val city = Prefs.weatherCity(this)
         if (inputWeatherCity.text?.toString().orEmpty() != city) {

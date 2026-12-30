@@ -21,6 +21,7 @@ object Prefs {
     private const val KEY_SHAKE = "shake_on"
     /** 振动反馈：撞墙/落地时真震一下（安卓真 haptic） */
     private const val KEY_HAPTIC = "haptic_on"
+    private const val KEY_BATTERY = "battery_on"
     /** 天气（opt-in 联网：默认关，保持「默认零网络」的设计） */
     private const val KEY_WEATHER = "weather_on"
     /** 天气城市名（Open-Meteo 免 key，按名字地理编码） */
@@ -108,8 +109,15 @@ object Prefs {
         sp(ctx).edit().putBoolean(KEY_SHAKE, v).apply()
     }
 
-    /** 振动反馈：撞墙/落地真震一下，默认开（跟点击音效一样属于「手感」） */
-    fun hapticOn(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_HAPTIC, true)
+    /** 振动反馈：撞墙/落地真震一下，默认关 */
+    fun hapticOn(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_HAPTIC, false)
+
+    /** 电池感知：充电 / 满电 / 低电量时冒一句，默认关 */
+    fun batteryOn(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_BATTERY, false)
+
+    fun setBatteryOn(ctx: Context, v: Boolean) {
+        sp(ctx).edit().putBoolean(KEY_BATTERY, v).apply()
+    }
 
     fun setHapticOn(ctx: Context, v: Boolean) {
         sp(ctx).edit().putBoolean(KEY_HAPTIC, v).apply()

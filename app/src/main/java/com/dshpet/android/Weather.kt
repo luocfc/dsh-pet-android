@@ -3,7 +3,6 @@ package com.dshpet.android
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -53,7 +52,8 @@ object Weather {
                 val obj = JSONObject(f.readText())
                 if (
                     obj.optString("city") == trimmed &&
-                    SystemClock.elapsedRealtime() - obj.optLong("fetchedAtMs") < CACHE_MAX_AGE_MS
+                    // 缓存跨重启保存，用墙上时钟
+                    System.currentTimeMillis() - obj.optLong("fetchedAtMs") in 0 until CACHE_MAX_AGE_MS
                 ) {
                     onResult(reportOf(obj, fromCache = true))
                     return
@@ -114,7 +114,7 @@ object Weather {
         try {
             val obj = JSONObject()
             obj.put("city", city)
-            obj.put("fetchedAtMs", SystemClock.elapsedRealtime())
+            obj.put("fetchedAtMs", System.currentTimeMillis())
             obj.put("temp", r.temp)
             obj.put("code", r.code)
             val f = cacheFile(ctx)
@@ -141,9 +141,8 @@ object Weather {
         return try {
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
                 ?: return false
-            @Suppress("DEPRECATION")
-            val info = cm.activeNetworkInfo ?: return false
-            info.isConnected
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
         } catch (_: Throwable) {
             false
         }

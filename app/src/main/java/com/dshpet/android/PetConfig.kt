@@ -56,7 +56,18 @@ class PetConfig(
     val weightTurn: Int,
     val weightMove: Int,
     val physics: PhysicsParams,
+    /** 动画名 → 可见范围（assets/sprite-bounds.json） */
+    val spriteBounds: Map<String, SpriteBounds> = emptyMap(),
 ) {
+    private val slugByName: Map<String, String> = names.entries.associate { it.value to it.key }
+
+    /** 按动画名找 slug。slug 随素材批次变化，代码里点名某段动画一律用名字。 */
+    fun slugOf(name: String): String? = slugByName[name]?.takeIf { hasSlug(it) }
+
+    fun boundsOf(slug: String): SpriteBounds = spriteBounds[nameOf(slug)] ?: SpriteBounds.FALLBACK
+
+    fun isNoMirror(slug: String): Boolean = categories.any { it.noMirror && slug in it.actions }
+
     /** slug → 可读动画名（长按菜单里显示） */
     fun nameOf(slug: String): String = names[slug] ?: slug
 
@@ -88,8 +99,40 @@ class PetConfig(
     companion object {
         /** dsh-pet 的移动距离是「基准宠物宽 462px」下的绝对像素，运行时按 size/462 等比缩放 */
         const val PET_REF_WIDTH = 462.0
+
+        /** 旧版 gen-config 丢掉了单项 leadSec/tailSec，这里按动画名补回上游的值 */
+        private val KNOWN_TIMING = mapOf("原地左转奔跑" to Pair(1.75, 4.8))
+
         fun load(ctx: Context): PetConfig {
             val text = ctx.assets.open("pet-config.json").bufferedReader().use { it.readText() }
+            val bounds = try {
+                parseBounds(ctx.assets.open("sprite-bounds.json").bufferedReader().use { it.readText() })
+            } catch (t: Throwable) {
+                Diag.record(ctx, "sprite-bounds.json 读取失败", t)
+                emptyMap()
+            }
+            return parse(text, bounds)
+        }
+
+        fun parseBounds(text: String): Map<String, SpriteBounds> {
+            val root = JSONObject(text)
+            val out = HashMap<String, SpriteBounds>()
+            for (name in root.keys()) {
+                val arr = root.optJSONArray(name) ?: continue
+                val starts = ArrayList<Int>()
+                val boxes = ArrayList<SpriteBox>()
+                for (i in 0 until arr.length()) {
+                    val e = arr.optJSONArray(i) ?: continue
+                    if (e.length() < 5) continue
+                    starts.add(e.getInt(0))
+                    boxes.add(SpriteBox(e.getInt(1), e.getInt(2), e.getInt(3), e.getInt(4)))
+                }
+                if (boxes.isNotEmpty()) out[name] = SpriteBounds(starts.toIntArray(), boxes)
+            }
+            return out
+        }
+
+        fun parse(text: String, bounds: Map<String, SpriteBounds> = emptyMap()): PetConfig {
             val root = JSONObject(text)
 
             val pets = ArrayList<PetSpec>()
@@ -148,13 +191,14 @@ class PetConfig(
                                 params != null && params.has(key) -> params.optDouble(key, fallback)
                                 else -> fallback
                             }
+                        val known = KNOWN_TIMING[names[a.optString("name", "")]]
                         moves.add(
                             MoveAction(
                                 slug = a.optString("name", ""),
                                 minDist = num("minDist", moveMin),
                                 maxDist = num("maxDist", moveMax),
-                                leadSec = num("leadSec", moveLead),
-                                tailSec = num("tailSec", moveTail),
+                                leadSec = num("leadSec", known?.first ?: moveLead),
+                                tailSec = num("tailSec", known?.second ?: moveTail),
                             )
                         )
                     }
@@ -202,6 +246,7 @@ class PetConfig(
                     ceilingBounce = ph.optBoolean("ceilingBounce", true),
                     throwPower = ph.optDouble("throwPower", 1.0),
                 ),
+                spriteBounds = bounds,
             )
             if (cfg.pets.isEmpty()) throw IllegalStateException("pet-config.json 里没有任何宠物")
             if (cfg.idle.isEmpty() && cfg.categories.all { it.actions.isEmpty() }) {

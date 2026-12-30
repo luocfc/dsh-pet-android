@@ -2,13 +2,24 @@ name: build-apk
 
 on:
   push:
-    branches: [ main ]
-  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DSH_PET_VERSION: 0.4.15
+  WIDTH: 480
+  FPS: 24
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -17,50 +28,64 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: 安装 Node
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: 安装 ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-
-      # 不用第三方 setup-android（多个 fork 反馈易坏）；直接用 cmdline-tools + sdkmanager
-      - name: 安装 Android SDK
+      # 直接使用 runner 预装的 Android SDK 和 sdkmanager
+      - name: 准备 Android SDK
         run: |
-          set -e
-          mkdir -p "$HOME/android-sdk/cmdline-tools"
-          cd "$HOME/android-sdk/cmdline-tools"
-          curl -sSL -o cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-          unzip -q cmdtools.zip
-          mv cmdline-tools latest
-          yes 2>/dev/null | ./latest/bin/sdkmanager --sdk_root="$HOME/android-sdk" --licenses || true
-          ./latest/bin/sdkmanager --sdk_root="$HOME/android-sdk" \
-            "platform-tools" "platforms;android-34" "build-tools;34.0.0"
-          echo "ANDROID_SDK_ROOT=$HOME/android-sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          if [ ! -d "$SDK/platforms/android-34" ] || [ ! -d "$SDK/build-tools/34.0.0" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0"
+          fi
+          echo "sdk.dir=$SDK" > local.properties
 
-      - name: 还原素材（从上游 dsh-pet 转码，480p 15fps 够装机验证）
-        run: |
-          set -e
-          sudo ln -sf "$(which ffmpeg)" /usr/local/bin/ffmpeg 2>/dev/null || true
-          chmod +x tools/fetch-and-transcode.sh
-          # 默认脚本参数；失败时至少保证有 pet-config 可编译
-          ./tools/fetch-and-transcode.sh || {
-            echo "素材转码失败，回退：保留仓库内 pet-config（若有）并跳过 webp"
-            mkdir -p app/src/main/assets/webp
-          }
+      - name: 读取素材缓存
+        id: assets
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/src/main/assets/webp
+            anim-map.json
+            generated-assets
+          key: assets-${{ env.DSH_PET_VERSION }}-${{ env.WIDTH }}-${{ env.FPS }}-${{ hashFiles('tools/*.mjs', 'tools/*.sh', 'app/src/main/assets/sprite-bounds.json') }}
 
-      - name: 构建 debug APK
+      - name: 还原素材（从上游 dsh-pet 转码）
+        if: steps.assets.outputs.cache-hit != 'true'
         run: |
-          set -e
-          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
-          # 本 App 无 JNI；产物可直接装到 arm64（REDMI K90 等）
-          sh gradlew :app:assembleDebug --no-daemon
+          command -v ffmpeg > /dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+          bash tools/fetch-and-transcode.sh
+          mkdir -p generated-assets
+          cp app/src/main/assets/pet-config.json app/src/main/assets/sprite-bounds.json generated-assets/
+
+      - name: 校验素材与配置
+        run: |
+          cp generated-assets/*.json app/src/main/assets/
+          node tools/check-config.mjs
+          node -e '
+            const fs = require("fs");
+            const c = JSON.parse(fs.readFileSync("app/src/main/assets/pet-config.json", "utf8"));
+            const bad = Object.keys(c.names).filter(s => !c.durations[s] || !fs.existsSync(`app/src/main/assets/webp/${s}.webp`));
+            if (bad.length || !c.animations.moves.actions.length) { console.error("素材不完整:", bad); process.exit(1); }
+            console.log("素材齐全:", Object.keys(c.names).length, "段");
+          '
+
+      # 本 App 没有原生库，同一个 APK 可直接装在 arm64 设备上
+      - name: 测试并构建 debug APK
+        run: bash gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
 
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
           name: dsh-pet-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

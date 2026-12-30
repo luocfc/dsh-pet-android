@@ -84,6 +84,8 @@ for (const a of movesSrc.actions ?? []) {
     name: s,
     ...(p.minDist !== undefined ? { minDist: p.minDist } : {}),
     ...(p.maxDist !== undefined ? { maxDist: p.maxDist } : {}),
+    ...(p.leadSec !== undefined ? { leadSec: p.leadSec } : {}),
+    ...(p.tailSec !== undefined ? { tailSec: p.tailSec } : {}),
   });
 }
 
@@ -114,7 +116,7 @@ if (pets.length === 0) pets.push({ id: 'main', name: '宠物', size: 150, corner
 const names = {};
 for (const [n, v] of Object.entries(map)) names[v.file] = n;
 
-// 每段动画的时长（毫秒）。由 tools/make-durations.py 按帧数/15fps 算出。
+// 每段动画的时长（毫秒）。由 tools/build-assets.mjs 累加 WebP 帧时长得到。
 // 手机端靠这个时长在"播完一遍"时切下一段，避免依赖 AnimatedImageDrawable 的 repeat 语义。
 const durations = {};
 if (flags.durations && existsSync(flags.durations)) {

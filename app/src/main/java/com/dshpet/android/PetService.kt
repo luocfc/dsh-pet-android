@@ -294,7 +294,7 @@ class PetService : Service() {
                 val pet = Pet(this, conf, spec) { x, y, ww, hh ->
                     val p = paramsRef
                     val v = viewRef
-                    if (p != null && v != null) {
+                    if (p != null && v != null && (p.x != x || p.y != y || p.width != ww || p.height != hh)) {
                         p.x = x
                         p.y = y
                         p.width = ww
@@ -329,9 +329,11 @@ class PetService : Service() {
                     PixelFormat.TRANSLUCENT,
                 )
                 lp.gravity = Gravity.TOP or Gravity.START
-                // 初次坐标也会被 refreshWindow/push 校正到 HIT_BOX；这里先给包围盒原点避免闪一下
-                lp.x = pet.windowLeftPx
-                lp.y = pet.y.toInt()
+                lp.x = pet.overlayX
+                lp.y = pet.overlayY
+                // 窗口尺寸会随动画变化，关掉系统的窗口动画，免得画面跟着滑一下
+                lp.windowAnimations = 0
+                if (Build.VERSION.SDK_INT >= 34) lp.setCanPlayMoveAnimation(false)
 
                 paramsRef = lp
                 viewRef = pet.view
@@ -372,6 +374,9 @@ class PetService : Service() {
             sensors?.stop()
         } catch (_: Throwable) {
         }
+        sensors = null
+        // 两个开关都关着就不碰传感器
+        if (!Prefs.tiltOn(this) && !Prefs.shakeOn(this)) return
         val s = Sensors(this)
         if (s.start()) {
             s.onShake = { dx, dy, power -> onShakeThrow(dx, dy, power) }
@@ -403,7 +408,7 @@ class PetService : Service() {
      * 充电 / 满电 / 低电量（≤15%）三态，切换时冒泡说一句。每 2 分钟最多说一句，不刷屏。
      */
     private fun setupBattery() {
-        if (batteryReceiver != null) return
+        if (batteryReceiver != null || !Prefs.batteryOn(this)) return
         batteryReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 handleBattery(intent)
@@ -463,27 +468,29 @@ class PetService : Service() {
     private fun feedPet(pet: Pet) {
         try {
             val now = SystemClock.uptimeMillis()
-            if (now - Prefs.lastFeedMs(this) < Prefs.FEED_COOLDOWN_MS) {
+            // 冷却时间跨重启保存，用墙上时钟
+            val wall = System.currentTimeMillis()
+            if (wall - Prefs.lastFeedMs(this) in 0 until Prefs.FEED_COOLDOWN_MS) {
                 say(pet, "刚吃过还没消化呢🥢")
                 return
             }
-            Prefs.setLastFeedMs(this, now)
+            lastInteractMs = now
+            val foodName = pet.feed()
+            if (foodName == null) {
+                say(pet, "鱼干都吃完啦")
+                return
+            }
+            Prefs.setLastFeedMs(this, wall)
             val oldLv = Prefs.affinityLevel(this)
             Prefs.addAffinity(this, 5)
             val newLv = Prefs.affinityLevel(this)
-            lastInteractMs = now
-            val foodName = pet.feed()
             val l = lines
-            if (foodName != null) {
-                val base = l?.pick("feed") ?: "嗯嗯～好吃"
-                say(pet, base.replace("{food}", foodName).replace("{lv}", newLv.toString()))
-            } else {
-                say(pet, "鱼干都吃完啦")
-            }
+            val base = l?.pick("feed") ?: "嗯嗯～好吃"
+            say(pet, base.replace("{food}", foodName).replace("{lv}", newLv.toString()))
             if (newLv > oldLv) {
                 handler.postDelayed({
                     if (held.any { it.pet === pet }) {
-                        say(pet, l?.pick("feed_up") ?: "Lv.${newLv}！我更喜欢你了～")
+                        say(pet, (l?.pick("feed_up") ?: "Lv.{lv}！我更喜欢你了～").replace("{lv}", newLv.toString()))
                     }
                 }, 3000L)
             }
@@ -597,6 +604,11 @@ class PetService : Service() {
             PixelFormat.TRANSLUCENT,
         )
         lp.gravity = Gravity.TOP or Gravity.START
+        // Android 12+ 会拦下穿过不透明度 > 0.8 的悬浮窗的触摸
+        if (Build.VERSION.SDK_INT >= 31) {
+            val im = getSystemService(Context.INPUT_SERVICE) as? android.hardware.input.InputManager
+            lp.alpha = minOf(0.8f, im?.maximumObscuringOpacityForTouch ?: 0.8f)
+        }
         placeBubble(lp, bw, bh, pet)
         Diag.record(this, "气泡 ${bw}x${bh} @(${lp.x},${lp.y}) 「$text」")
 
@@ -754,7 +766,7 @@ class PetService : Service() {
         if (
             Prefs.weatherOn(this) &&
             Prefs.weatherCity(this).isNotBlank() &&
-            now - lastWeatherMs > 1_800_000L
+            (lastWeatherMs == 0L || now - lastWeatherMs > 1_800_000L)
         ) {
             lastWeatherMs = now
             val city = Prefs.weatherCity(this)

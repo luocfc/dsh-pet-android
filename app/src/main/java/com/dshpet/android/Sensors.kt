@@ -5,6 +5,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.view.Surface
+import android.view.WindowManager
 import kotlin.math.sqrt
 
 /**
@@ -44,6 +46,7 @@ class Sensors(private val ctx: Context) : SensorEventListener {
     private var lpY = 0f
     private var lpZ = 0f
     private var lastShakeMs = 0L
+    private var seeded = false
 
     /** 注册监听；没有加速度计返回 false */
     fun start(): Boolean {
@@ -76,13 +79,20 @@ class Sensors(private val ctx: Context) : SensorEventListener {
         val x = event.values[0]
         val y = event.values[1]
         val z = event.values[2]
+        if (!seeded) {
+            // 首帧直接取值，否则从 0 起步会被误判成一次甩动
+            lpX = x; lpY = y; lpZ = z
+            seeded = true
+        }
         // 低通拿重力分量
         lpX = LPF * lpX + (1 - LPF) * x
         lpY = LPF * lpY + (1 - LPF) * y
         lpZ = LPF * lpZ + (1 - LPF) * z
         // 屏幕系重力：手机竖直 → sy ≈ +9.81*GAIN 向下；右侧压低 → sx 增大（往右滑）
-        sx = -lpX * GAIN
-        sy = +lpY * GAIN
+        val rot = rotation()
+        val g = toScreen(-lpX * GAIN, lpY * GAIN, rot)
+        sx = g.first
+        sy = g.second
 
         // 高通拿甩动（全量 Double）
         val hx = (x - lpX).toDouble()
@@ -95,10 +105,25 @@ class Sensors(private val ctx: Context) : SensorEventListener {
         lastShakeMs = now
         val len = mag.coerceAtLeast(1e-6)
         // 屏幕系方向：x 右为正（取 +），y 下为正（设备 y 向上，取 -）
-        val dirX = hx / len
-        val dirY = -hy / len
+        val dir = toScreen(hx / len, -hy / len, rot)
         val power = (mag / SHAKE_REF).coerceIn(0.0, 1.0)
-        onShake?.invoke(dirX, dirY, power)
+        onShake?.invoke(dir.first, dir.second, power)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun rotation(): Int = try {
+        (ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation
+            ?: Surface.ROTATION_0
+    } catch (_: Throwable) {
+        Surface.ROTATION_0
+    }
+
+    /** 自然方向（竖屏）下的屏幕向量 → 当前旋转后的屏幕向量 */
+    private fun toScreen(x: Double, y: Double, rot: Int): Pair<Double, Double> = when (rot) {
+        Surface.ROTATION_90 -> Pair(y, -x)
+        Surface.ROTATION_180 -> Pair(-x, -y)
+        Surface.ROTATION_270 -> Pair(-y, x)
+        else -> Pair(x, y)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
