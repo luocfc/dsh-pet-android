@@ -4,8 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+# tag 推送时需要把 APK 挂到 Release，所以写 contents
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-apk-${{ github.ref }}
@@ -89,3 +90,20 @@ jobs:
           name: dsh-pet-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      # 推送 v* tag 时，把 APK 直接挂到同名 Release（手机浏览器一点就能下）
+      - name: 挂到 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APK="dsh-pet-android-${TAG}-debug.apk"
+          cp app/build/outputs/apk/debug/*.apk "$APK"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "$TAG" \
+              --prerelease \
+              --notes "自动构建的 debug 签名 APK。若已安装其他签名的同包名版本，请先卸载再安装。"
+          fi
+          gh release upload "$TAG" "$APK" --clobber
