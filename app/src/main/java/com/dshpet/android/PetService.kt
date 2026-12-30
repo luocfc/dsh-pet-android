@@ -289,8 +289,8 @@ class PetService : Service() {
                 pet.onHiddenChange = { hidden -> onPetHiddenChange(pet, hidden) }
 
                 val lp = WindowManager.LayoutParams(
-                    pet.sizePx,
-                    pet.heightPx,
+                    pet.overlayWidthPx,
+                    pet.overlayHeightPx,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -299,7 +299,8 @@ class PetService : Service() {
                     PixelFormat.TRANSLUCENT,
                 )
                 lp.gravity = Gravity.TOP or Gravity.START
-                lp.x = pet.x.toInt()
+                // 初次坐标也会被 refreshWindow/push 校正到 HIT_BOX；这里先给包围盒原点避免闪一下
+                lp.x = pet.windowLeftPx
                 lp.y = pet.y.toInt()
 
                 paramsRef = lp

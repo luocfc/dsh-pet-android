@@ -34,8 +34,6 @@ class Pet(
 ) {
     companion object {
         private const val TAG = "DshPet"
-        /** 移动动画名义时长（10s 片段减去两端 lead/tail 约 2s+2s） */
-        private const val MOVE_WINDOW_MS = 6000L
         /** 拖出这个距离才算拖拽（dp） */
         private const val DRAG_SLOP_DP = 5.0
         /** 松手时离边缘多近就吸附过去（dp） */
@@ -46,6 +44,14 @@ class Pet(
         private const val HIDE_RATIO = 0.55
         /** 躲藏位移的每帧平滑系数 */
         private const val HIDE_LERP = 0.18
+        /**
+         * 命中框（相对 640×360 舞台），与 dsh-pet `shared/constants.ts` 的 HIT_BOX 一致。
+         * 悬浮窗只按这个矩形接收触摸，四周透明区不再挡下层 App（issue #4）。
+         */
+        private const val HIT_X0 = 200.0 / 640.0
+        private const val HIT_Y0 = 50.0 / 360.0
+        private const val HIT_X1 = 440.0 / 640.0
+        private const val HIT_Y1 = 335.0 / 360.0
         /** 载入解压/解码动画用的后台线程 */
         private val io = Executors.newSingleThreadExecutor()
     }
@@ -64,7 +70,11 @@ class Pet(
     var y = 0.0
         private set
 
-    private var facing = 1                 // 1 = 朝右，-1 = 朝左
+    /**
+     * 朝向：1 = 朝右，-1 = 朝左。
+     * 素材默认朝左（与桌面 dsh-pet 一致）；朝右时水平镜像。默认朝左。
+     */
+    private var facing = -1
     private var forcedNoMirror = false      // 文字类动作不镜像
 
     private var current: AnimatedImageDrawable? = null
@@ -90,11 +100,13 @@ class Pet(
     // ---- 抛掷 ----
     private var body = Body(0.0, 0.0, 0.0, 0.0)
 
-    // ---- 漫游 ----
+    // ---- 漫游（与桌面 sampleTimedMove 对齐：动画真正开始后，按 lead/tail 窗口平移）----
     private var moveFromX = 0.0
     private var moveToX = 0.0
     private var moveStartMs = 0L
-    private var moveDurationMs = MOVE_WINDOW_MS
+    private var moveAnimDurationMs = 10_000L
+    private var moveLeadMs = 2_000L
+    private var moveTailMs = 2_000L
 
     // ---- 贴边躲藏 ----
     /** 是否允许贴边躲藏（设置页可关） */
@@ -151,11 +163,18 @@ class Pet(
     fun applyScale(sizeDp: Int) {
         sizePx = (sizeDp * density).toInt().coerceAtLeast(64)
         heightPx = (sizePx * 9 / 16).coerceAtLeast(36)
-        canvasView.updateLayoutSize(sizePx, heightPx)
+        // 窗口/视图只覆盖命中框，四周透明不再抢触摸
+        canvasView.updateLayoutSize(hitWidthPx(), hitHeightPx())
         push()
     }
 
-    private fun sideAllow(): Double = sizePx * 200.0 / 640.0
+    /** 命中框相对宠物包围盒的左/上偏移与宽高（屏幕 px） */
+    private fun hitLeftPx(): Double = sizePx * HIT_X0
+    private fun hitTopPx(): Double = heightPx * HIT_Y0
+    private fun hitWidthPx(): Int = (sizePx * (HIT_X1 - HIT_X0)).toInt().coerceAtLeast(1)
+    private fun hitHeightPx(): Int = (heightPx * (HIT_Y1 - HIT_Y0)).toInt().coerceAtLeast(1)
+
+    private fun sideAllow(): Double = sizePx * HIT_X0
 
     private fun bounds(): Bounds {
         val dm = context.resources.displayMetrics
@@ -188,8 +207,12 @@ class Pet(
     /** 实际提交给 WindowManager 的 x（含躲藏位移） */
     private fun windowX(): Double = x + hideNowPx
 
-    /** 给台词气泡等外部定位用的窗口左边缘（含躲藏位移） */
+    /** 给台词气泡等外部定位用的包围盒左边缘（含躲藏位移；不是 HIT_BOX 窗口左缘） */
     val windowLeftPx: Int get() = windowX().toInt()
+
+    /** 实际悬浮窗宽高（HIT_BOX），供 Service 初次 addView 使用 */
+    val overlayWidthPx: Int get() = hitWidthPx()
+    val overlayHeightPx: Int get() = hitHeightPx()
 
     /** 回到配置的角落（右键菜单/设置里用） */
     fun resetPosition() {
@@ -223,7 +246,13 @@ class Pet(
     }
 
     private fun push() {
-        onMove(windowX().toInt(), y.toInt(), sizePx, heightPx)
+        // WindowManager 窗口对齐 HIT_BOX，不是整只 16:9 包围盒
+        onMove(
+            (windowX() + hitLeftPx()).toInt(),
+            (y + hitTopPx()).toInt(),
+            hitWidthPx(),
+            hitHeightPx(),
+        )
     }
 
     /** 外部（Service）把窗口加上去之后调用一次，把当前位置同步给 WindowManager */
@@ -299,7 +328,7 @@ class Pet(
         return d.isRunning
     }
 
-    private fun play(slug: String, onEnd: (() -> Unit)? = null) {
+    private fun play(slug: String, onStart: (() -> Unit)? = null, onEnd: (() -> Unit)? = null) {
         if (slug.isEmpty()) {
             onEnd?.invoke()
             return
@@ -326,6 +355,8 @@ class Pet(
                 dd.start()
                 canvasView.invalidate()
                 Log.i(TAG, "play $slug ${cfg.durationOf(slug)}ms")
+                // 动画真正开播后再通知（漫游必须等这里，否则会「先平移、后播跑步」）
+                onStart?.invoke()
                 scheduleClipEnd(slug, token, onEnd)
             }
         }
@@ -440,13 +471,30 @@ class Pet(
             playIdle()
             return
         }
-        mode = Mode.MOVE
+        val plannedTo = (clamped - halfW).coerceIn(minLeft, maxLeft)
+        // 朝向必须与实际位移一致（夹取后可能与原 facing 相反的情况已在上面跳过）
+        facing = if (plannedTo >= x) 1 else -1
+        forcedNoMirror = false
         moveFromX = x
-        moveToX = (clamped - halfW).coerceIn(minLeft, maxLeft)
-        Log.i(TAG, "move dist=${dist.toInt()} facing=$facing center=$centerX -> ${clamped.toInt()}  left=[$minLeft..$maxLeft]  x=$x -> $moveToX")
-        moveStartMs = SystemClock.uptimeMillis()
-        moveDurationMs = MOVE_WINDOW_MS
-        play(act.slug) {
+        moveToX = plannedTo
+        moveLeadMs = (act.leadSec * 1000.0).toLong().coerceAtLeast(0L)
+        moveTailMs = (act.tailSec * 1000.0).toLong().coerceAtLeast(0L)
+        moveAnimDurationMs = cfg.durationOf(act.slug).toLong().coerceIn(500L, 30_000L)
+        Log.i(
+            TAG,
+            "move dist=${dist.toInt()} facing=$facing center=$centerX -> ${clamped.toInt()}  " +
+                "left=[$minLeft..$maxLeft]  x=$x -> $moveToX  lead=${moveLeadMs}ms tail=${moveTailMs}ms dur=${moveAnimDurationMs}ms",
+        )
+        // 先播动画；真正 start 后再进入 MOVE，并按 lead/tail 平移（对齐桌面 sampleTimedMove）
+        play(
+            act.slug,
+            onStart = {
+                moveFromX = x
+                moveStartMs = SystemClock.uptimeMillis()
+                mode = Mode.MOVE
+                canvasView.invalidate()
+            },
+        ) {
             x = moveToX
             push()
             mode = Mode.IDLE
@@ -527,15 +575,22 @@ class Pet(
                 }
             }
             Mode.MOVE -> {
-                val elapsed = now - moveStartMs
-                val p = (elapsed.toDouble() / moveDurationMs).coerceIn(0.0, 1.0)
-                // 中段匀速、两端缓入缓出（近似 leadSec/tailSec 的效果）
-                val eased = if (p < 0.2) (p / 0.2).let { it * it * (3 - 2 * it) * 0.2 }
-                else if (p > 0.8) 1.0 - ((1 - p) / 0.2).let { it * it * (3 - 2 * it) } * 0.2
-                else p
-                x = moveFromX + (moveToX - moveFromX) * eased
+                // 与桌面 sampleTimedMove 一致：lead 内停在起点，中段线性插值，进入 tail 后钉在终点
+                val elapsed = (now - moveStartMs).toDouble()
+                val dur = moveAnimDurationMs.toDouble().coerceAtLeast(100.0)
+                val lead = moveLeadMs.toDouble().coerceIn(0.0, dur)
+                val tail = moveTailMs.toDouble().coerceIn(0.0, dur - lead)
+                val progress = when {
+                    elapsed <= lead -> 0.0
+                    elapsed >= dur - tail -> 1.0
+                    else -> {
+                        val travel = max(100.0, dur - lead - tail)
+                        ((elapsed - lead) / travel).coerceIn(0.0, 1.0)
+                    }
+                }
+                x = moveFromX + (moveToX - moveFromX) * progress
                 push()
-                active = p < 1.0
+                active = elapsed < dur
             }
             Mode.IDLE -> {}
         }
@@ -634,9 +689,14 @@ class Pet(
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val d = current ?: return
-            val w = width.toFloat()
-            val h = height.toFloat()
-            val mirror = !forcedNoMirror && facing < 0
+            // 视图只有 HIT_BOX 大小；把整只 16:9 画布偏回包围盒原点再画（窗口外部分会被裁掉，
+            // 但 HIT_BOX 已覆盖身体，左右大块透明区不再进窗口）。
+            val ox = -hitLeftPx().toFloat()
+            val oy = -hitTopPx().toFloat()
+            val w = sizePx.toFloat()
+            val h = heightPx.toFloat()
+            // 素材默认朝左；朝右时镜像（对齐桌面 petTransform：facing==='right' → scaleX(-1)）
+            val mirror = !forcedNoMirror && facing > 0
             var sy = 1.0
             if (squashActive) {
                 val u = ((SystemClock.uptimeMillis() - squashAtMs).toDouble() / Physics.SQ_DURATION_MS)
@@ -644,10 +704,11 @@ class Pet(
                 sy = Physics.squashScale(u, squashAmount)
             }
             canvas.save()
+            canvas.translate(ox, oy)
             canvas.translate(w / 2f, h)          // 以脚底中点为锚点
             canvas.scale(if (mirror) -1f else 1f, sy.toFloat())
             canvas.translate(-w / 2f, -h)
-            d.setBounds(0, 0, width, height)
+            d.setBounds(0, 0, sizePx, heightPx)
             d.draw(canvas)
             canvas.restore()
         }

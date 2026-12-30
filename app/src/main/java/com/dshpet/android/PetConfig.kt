@@ -15,8 +15,16 @@ data class PetSpec(
     val marginY: Int,
 )
 
-/** moves.actions 里的一条：动画 slug + 距离范围（基准 462px 下的像素） */
-data class MoveAction(val slug: String, val minDist: Double, val maxDist: Double)
+/** moves.actions 里的一条：动画 slug + 距离范围（基准 462px 下的像素）+ 首尾静止秒数 */
+data class MoveAction(
+    val slug: String,
+    val minDist: Double,
+    val maxDist: Double,
+    /** 动作开头多少秒内不位移（起脚），对齐桌面 leadSec */
+    val leadSec: Double = 2.0,
+    /** 动作结尾多少秒前就到位（收脚），对齐桌面 tailSec */
+    val tailSec: Double = 2.0,
+)
 
 /** 随机动作分类（小动作/玩耍/吃什么/时节/文字） */
 data class AnimCategory(
@@ -96,21 +104,35 @@ class PetConfig(
             var moveMin = 60.0
             var moveMax = 240.0
             var moveMargin = 20.0
+            var moveLead = 2.0
+            var moveTail = 2.0
             val moves = ArrayList<MoveAction>()
             anims.optJSONObject("moves")?.let { mv ->
                 mv.optJSONObject("default")?.let { d ->
                     moveMin = d.optDouble("minDist", moveMin)
                     moveMax = d.optDouble("maxDist", moveMax)
                     moveMargin = d.optDouble("margin", moveMargin)
+                    moveLead = d.optDouble("leadSec", moveLead)
+                    moveTail = d.optDouble("tailSec", moveTail)
                 }
                 mv.optJSONArray("actions")?.let { arr ->
                     for (i in 0 until arr.length()) {
                         val a = arr.getJSONObject(i)
+                        val params = a.optJSONObject("params")
+                        // pet-config 里单项字段可能在顶层，也可能在 params 里（对齐桌面 moveParamsFor）
+                        fun num(key: String, fallback: Double): Double =
+                            when {
+                                a.has(key) -> a.optDouble(key, fallback)
+                                params != null && params.has(key) -> params.optDouble(key, fallback)
+                                else -> fallback
+                            }
                         moves.add(
                             MoveAction(
                                 slug = a.optString("name", ""),
-                                minDist = a.optJSONObject("params")?.optDouble("minDist", moveMin) ?: moveMin,
-                                maxDist = a.optJSONObject("params")?.optDouble("maxDist", moveMax) ?: moveMax,
+                                minDist = num("minDist", moveMin),
+                                maxDist = num("maxDist", moveMax),
+                                leadSec = num("leadSec", moveLead),
+                                tailSec = num("tailSec", moveTail),
                             )
                         )
                     }
