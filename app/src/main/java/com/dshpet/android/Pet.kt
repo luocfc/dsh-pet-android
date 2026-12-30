@@ -5,7 +5,11 @@ import android.graphics.Canvas
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.ImageDecoder
+import android.os.Build
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
@@ -54,6 +58,24 @@ class Pet(
         private const val HIT_Y1 = 335.0 / 360.0
         /** 载入解压/解码动画用的后台线程 */
         private val io = Executors.newSingleThreadExecutor()
+
+        // ---- v1.9 睡觉 / 投喂：用到的动画 slug（来自 pet-config.json，缺失时自动降级） ----
+        /** 入睡过渡：哈欠连天（播一遍再进入睡眠循环） */
+        const val SLEEP_YAWN_SLUG = "a046"
+        /** 睡眠循环：原地小憩沉眠（反复播，营造「睡着了」的感觉） */
+        const val SLEEP_LOOP_SLUG = "a018"
+        /** 被惊醒：打瞌睡被惊醒（被点一下 / 摇一摇时醒来） */
+        const val SLEEP_WAKE_SLUG = "a061"
+        /** 投喂：吃白饭（菜单「投喂」点播） */
+        const val FEED_SLUG = "a035"
+
+        // ---- v1.9 倾斜漂移手感（IDLE 时随手机倾斜横向滑动） ----
+        /** 倾斜量(px/s²) → 目标速度(px/s) 的比例（小一点，走起来不慌） */
+        private const val DRIFT_GAIN = 0.6
+        /** 漂移速度上限（px/s）：再用力倾斜也不会飞 */
+        private const val DRIFT_MAX_SPEED = 260.0
+        /** 低于这个速度不动（dp 级死区，避免拿着手机轻微晃就挪窝） */
+        private const val DRIFT_DEAD_ZONE = 12.0
     }
 
     private val density = context.resources.displayMetrics.density
@@ -137,6 +159,24 @@ class Pet(
     var onSettled: (() -> Unit)? = null
     /** 缩进去躲起来 / 探出来 */
     var onHiddenChange: ((Boolean) -> Unit)? = null
+
+    // ---- v1.9：陀螺漂移 / 振动 / 睡觉 / 投喂 ----
+    /** 陀螺仪倾斜开关（Service 按 Prefs 设置；开 = IDLE 时随手机倾斜横向漂移 + 抛体重力向量化） */
+    var tiltOn = false
+    /** 当前帧倾斜重力向量（屏幕系 px/s²：sx 向右、sy 向下，Service 每帧从 [Sensors] 写入；0 = 未采样） */
+    @Volatile
+    var tiltX = 0.0
+    @Volatile
+    var tiltY = 0.0
+    /** 振动反馈开关（撞边轻震、落地重震；设置页可关） */
+    var hapticOn = false
+    /** 是否睡着（睡着时：不漫游 / 不随机动作 / 不贴边躲藏，只循环睡姿 + 周期梦话由 Service 驱动） */
+    @Volatile
+    var sleeping = false
+    /** 睡/醒状态变化（Service 用它同步菜单文案） */
+    var onSleepStateChange: ((Boolean) -> Unit)? = null
+    /** 被点一下叫醒（Service 用来冒泡一句「醒来台词」） */
+    var onWoken: (() -> Unit)? = null
 
     private var pressed = false
     private var longPressFired = false
@@ -397,6 +437,7 @@ class Pet(
      */
     private fun scheduleNext() {
         Log.i(TAG, "-> scheduleNext")
+        if (sleeping) { startSleepLoop(); return }
         val wIdle = max(cfg.weightIdle, 0)
         val wTurn = max(cfg.weightTurn, 0)
         val wMove = max(cfg.weightMove, 0)
@@ -413,12 +454,14 @@ class Pet(
 
     private fun playIdle() {
         Log.i(TAG, "-> playIdle")
+        if (sleeping) { startSleepLoop(); return }
         if (cfg.idle.isEmpty()) { playRandomAction(); return }
         mode = Mode.IDLE
         play(cfg.idle.random()) { scheduleNext() }
     }
 
     private fun playTurn() {
+        if (sleeping) { startSleepLoop(); return }
         if (cfg.turn.isEmpty()) { playIdle(); return }
         facing = if (facing == 1) -1 else 1
         forcedNoMirror = false
@@ -429,6 +472,7 @@ class Pet(
 
     private fun playRandomAction() {
         Log.i(TAG, "-> playRandomAction")
+        if (sleeping) { startSleepLoop(); return }
         val cat = pickByWeight(cfg.categories)
         if (cat == null || cat.actions.isEmpty()) { playIdle(); return }
         forcedNoMirror = cat.noMirror
@@ -504,6 +548,103 @@ class Pet(
         }
     }
 
+    /** 可漂移范围（左上角坐标区间，与 playMove 的夹取一致）——v1.9 陀螺漂移用 */
+    private fun roamRange(): Pair<Double, Double> {
+        val dm = context.resources.displayMetrics
+        val margin = cfg.moveMargin * density
+        val minLeft = minOf(margin, (dm.widthPixels - sizePx) / 2.0).coerceAtLeast(0.0)
+        val maxLeft = maxOf(minLeft, dm.widthPixels - sizePx - minLeft)
+        return Pair(minLeft, maxLeft)
+    }
+
+    // ---------------------------------------------------------------- v1.9 睡觉
+
+    /** 让她睡下：先打个哈欠，再循环睡姿。睡着后不漫游、不随机动作、不贴边躲藏 */
+    fun goSleep() {
+        if (sleeping) return
+        sleeping = true
+        lastInteractMs = SystemClock.uptimeMillis()
+        setHidden(false)
+        dragging = false
+        pressed = false
+        mode = Mode.IDLE
+        Log.i(TAG, "-> goSleep")
+        if (cfg.hasSlug(SLEEP_YAWN_SLUG)) {
+            play(SLEEP_YAWN_SLUG) { startSleepLoop() }
+        } else {
+            startSleepLoop()
+        }
+        onSleepStateChange?.invoke(true)
+    }
+
+    /** 睡眠循环：反复播「原地小憩沉眠」；被叫醒（sleeping=false）后自然回到随机链 */
+    private fun startSleepLoop() {
+        if (!sleeping) { scheduleNext(); return }
+        mode = Mode.IDLE
+        forcedNoMirror = false
+        val slug = if (cfg.hasSlug(SLEEP_LOOP_SLUG)) SLEEP_LOOP_SLUG else cfg.idle.randomOrNull()
+        if (slug == null) { scheduleNext(); return }
+        play(slug) {
+            if (sleeping) startSleepLoop() else scheduleNext()
+        }
+    }
+
+    /** 叫醒她：播「打瞌睡被惊醒」一段，随后回正常随机链。重复调用无副作用 */
+    fun wakeUp() {
+        if (!sleeping) return
+        sleeping = false
+        Log.i(TAG, "-> wakeUp")
+        onSleepStateChange?.invoke(false)
+        mode = Mode.IDLE
+        if (cfg.hasSlug(SLEEP_WAKE_SLUG)) {
+            play(SLEEP_WAKE_SLUG) { scheduleNext() }
+        } else {
+            scheduleNext()
+        }
+    }
+
+    // ---------------------------------------------------------------- v1.9 投喂
+
+    /** 投喂小鱼干：点播「吃什么」里随机一段。返回播的动画名（供 Service 报喜），没有可用食物返回 null */
+    fun feed(): String? {
+        val slug = cfg.pickEat() ?: FEED_SLUG
+        if (!cfg.hasSlug(slug)) return null
+        if (sleeping) {
+            // 投喂会叫醒她——边吃边醒，比「拒收」可爱
+            sleeping = false
+            onSleepStateChange?.invoke(false)
+        }
+        lastInteractMs = SystemClock.uptimeMillis()
+        mode = Mode.IDLE
+        forcedNoMirror = false
+        Log.i(TAG, "-> feed $slug")
+        play(slug) { scheduleNext() }
+        return cfg.nameOf(slug)
+    }
+
+    // ---------------------------------------------------------------- v1.9 振动
+
+    private var lastHapticMs = 0L
+
+    /** 震一下（落地重 / 撞边轻）。部分 ROM 限制悬浮窗振动，失败静默 */
+    private fun haptic(durationMs: Long) {
+        if (!hapticOn) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastHapticMs < 250L) return
+        lastHapticMs = now
+        try {
+            val v = if (Build.VERSION.SDK_INT >= 31) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            v?.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (_: Throwable) {
+            // 无振动马达 / 勿扰模式：忽略
+        }
+    }
+
     // ---------------------------------------------------------------- 触摸
 
     private fun nowMs(): Double = SystemClock.uptimeMillis().toDouble()
@@ -529,6 +670,13 @@ class Pet(
     private fun onTap() {
         Log.i(TAG, "-> onTap")
         wake()
+        // 点一下睡着的她：直接惊醒（而不是普通点击回应）
+        if (sleeping) {
+            wakeUp()
+            onWoken?.invoke()
+            onTap?.invoke()
+            return
+        }
         squash(Physics.SQ_SQUASH)
         onTap?.invoke()
         if (cfg.clicks.isEmpty()) { playIdle(); return }
@@ -557,12 +705,21 @@ class Pet(
             Mode.THROW -> {
                 val b = bounds()
                 val vyBefore = body.vy
-                val r = Physics.throwStep(Body(x, y, body.vx, body.vy), 1.0 / 60.0, b, cfg.physics)
+                // v1.9：开陀螺仪时重力向量随手机倾斜走（「倾斜控制重力」）；
+                // 采样没就绪 / 屏幕平面重力分量太小（手机接近平放）时回落到固定向下，避免宠物凭空悬浮
+                val useTilt = tiltOn && (abs(tiltX) + abs(tiltY)) > 300.0
+                val gx = if (useTilt) tiltX else 0.0
+                val gy = if (useTilt) tiltY else cfg.physics.gravity
+                val r = Physics.throwStep(Body(x, y, body.vx, body.vy), 1.0 / 60.0, b, cfg.physics, gx, gy)
                 x = r.body.x
                 y = r.body.y
                 body = r.body
-                if (r.bounced && abs(r.body.y - b.maxY) < 1.5 && abs(vyBefore) > Physics.SQ_SOFT_SPEED) {
+                val onGround = abs(r.body.y - b.maxY) < 1.5
+                if (r.bounced && onGround && abs(vyBefore) > Physics.SQ_SOFT_SPEED) {
                     squash(Physics.landingSquash(vyBefore))
+                    haptic(35L)          // 落地：重震一下（和 Q 弹同一条件，不刷屏）
+                } else if (r.bounced && !onGround && abs(body.vx) + abs(body.vy) > 120.0) {
+                    haptic(14L)          // 撞墙/撞顶：轻震
                 }
                 push()
                 if (r.atRest) {
@@ -592,7 +749,24 @@ class Pet(
                 push()
                 active = elapsed < dur
             }
-            Mode.IDLE -> {}
+            Mode.IDLE -> {
+                // v1.9 陀螺漂移：转手腕压低一侧，她就往那侧慢慢滑（「走开」），
+                // 手指按着 / 睡着 / 贴边躲藏时都不动
+                if (tiltOn && !sleeping && !hidden && !dragging && !pressed && abs(tiltX) > DRIFT_DEAD_ZONE) {
+                    val speed = (tiltX * DRIFT_GAIN).coerceIn(-DRIFT_MAX_SPEED, DRIFT_MAX_SPEED)
+                    val step = speed / 60.0
+                    val (minL, maxL) = roamRange()
+                    val nx = (x + step).coerceIn(minL, maxL)
+                    if (abs(nx - x) > 0.05) {
+                        x = nx
+                        facing = if (step > 0) 1 else -1
+                        lastInteractMs = now   // 挪过窝就不算「闲置」，避免贴边后立刻缩进去
+                        push()
+                        canvasView.invalidate()
+                        active = true
+                    }
+                }
+            }
         }
 
         // 贴边躲藏：先按当前位置重新判定贴边状态。
@@ -652,14 +826,29 @@ class Pet(
         current = null
     }
 
-    /** 点播指定动画（长按动作菜单用），播完自动回到随机链 */
+    /** 点播指定动画（长按动作菜单用），播完自动回到随机链。睡着时点播会先叫醒她 */
     fun playAction(slug: String) {
         wake()
+        if (sleeping) {
+            sleeping = false
+            onSleepStateChange?.invoke(false)
+        }
         mode = Mode.IDLE
         dragging = false
         pressed = false
         forcedNoMirror = false
         play(slug) { scheduleNext() }
+    }
+
+    /** v1.9 摇一摇：Service 收到甩动信号后调这里，给宠物一个初速走抛体物理（撞边/落地全套复用） */
+    fun shakeThrow(vx: Double, vy: Double) {
+        if (sleeping) {
+            sleeping = false
+            onSleepStateChange?.invoke(false)
+        }
+        wake()
+        startThrow(vx, vy)
+        onThrown?.invoke()
     }
 
     /** 左右翻转朝向 */

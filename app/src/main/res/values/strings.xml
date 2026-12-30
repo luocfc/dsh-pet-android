@@ -68,6 +68,24 @@
     <string name="keepalive_title">后台保活</string>
     <string name="keepalive_hint">开启后：从「最近任务」里隐藏（清后台时不容易被误删），被系统回收会自动回来，并申请「忽略电池优化」。部分机型还要在系统设置里允许自启动。</string>
 
+    <!-- v1.9 新增 -->
+    <string name="tilt_title">陀螺仪倾斜</string>
+    <string name="tilt_hint">转手腕压低一侧，她就往那侧慢慢滑开（「走开」）；甩抛时重力也随倾斜走。需要设备有加速度计。</string>
+    <string name="shake_title">摇一摇甩出</string>
+    <string name="shake_hint">猛甩一下手机，她会被甩出去——走完整抛体物理（撞边反弹、落地摩擦、振动反馈）。</string>
+    <string name="haptic_title">振动反馈</string>
+    <string name="haptic_hint">落地时重震一下、撞墙轻震一下（真马达，可关）。</string>
+
+    <string name="weather_title">天气（需联网）</string>
+    <string name="weather_hint">打开后才会用 Open-Meteo（免 API key）查你填的城市并冒泡说句天气，30 分钟一次；关着时本 App 依然零网络。</string>
+    <string name="weather_city_hint">城市名，如「北京」</string>
+    <string name="weather_city_save">记住城市</string>
+    <string name="weather_city_saved">已记住：%1$s（打开「天气」开关后 30 分钟查一次）</string>
+    <string name="weather_city_empty">先填个城市名再保存</string>
+
+    <string name="feed_value">当前好感：Lv.%1$d</string>
+    <string name="feed_hint">长按大肥鱼 →「🐟 投喂」：每 5 秒一次，+5 好感；每 100 升一级（Lv.0~9），升级会冒泡庆祝。台词里的 {food} / {lv} 会自动替换。</string>
+
     <string name="menu_title">选择动作</string>
 
     <string name="need_overlay">还没有悬浮窗权限，先点「授权悬浮窗」。</string>

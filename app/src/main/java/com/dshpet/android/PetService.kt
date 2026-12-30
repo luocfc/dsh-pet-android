@@ -5,14 +5,17 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.Icon
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -44,6 +47,11 @@ import kotlin.random.Random
  */
 class PetService : Service() {
 
+    /** v1.9：onDestroy 置位，让 Weather.fetch 回调在销毁后不再碰宠物 */
+    @Volatile
+    private var stopped = false
+
+
     companion object {
         private const val TAG = "DshPetSvc"
         private const val CHANNEL_ID = "dsh_pet_overlay"
@@ -53,6 +61,15 @@ class PetService : Service() {
         const val ACTION_STOP = "com.dshpet.android.action.STOP"
         const val ACTION_RELOAD = "com.dshpet.android.action.RELOAD"
         const val ACTION_LINES = "com.dshpet.android.action.LINES"
+
+        /** v1.9 梦话兜底：台词库还没有「dream」分类时用这几句 */
+        private val DREAM_FALLBACK = listOf(
+            "（梦）鱼……好多鱼……",
+            "（梦）泡泡飘呀飘",
+            "（梦）那个谁给我鱼干",
+            "zzz……",
+            "（梦）桌面是海洋哦",
+        )
 
         fun start(ctx: Context) {
             val i = Intent(ctx, PetService::class.java).setAction(ACTION_START)
@@ -102,6 +119,14 @@ class PetService : Service() {
     private var lastPeriod = ""
     private var tapCount = 0
     private var tapWindowMs = 0L
+
+    // ---- v1.9 新增：传感器 / 电池 / 天气 / 梦话 ----
+    private var sensors: Sensors? = null
+    private var batteryReceiver: BroadcastReceiver? = null
+    private var lastBatteryState = -1
+    private var lastBatterySpeechMs = 0L
+    private var lastWeatherMs = 0L
+    private var lastDreamMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -288,6 +313,11 @@ class PetService : Service() {
                 pet.onSettled = { onPetSettled(pet) }
                 pet.onHiddenChange = { hidden -> onPetHiddenChange(pet, hidden) }
 
+                // ---- v1.9：陀螺漂移 / 振动 / 被点醒 ----
+                pet.tiltOn = Prefs.tiltOn(this)
+                pet.hapticOn = Prefs.hapticOn(this)
+                pet.onWoken = { onPetWoken(pet) }
+
                 val lp = WindowManager.LayoutParams(
                     pet.overlayWidthPx,
                     pet.overlayHeightPx,
@@ -326,8 +356,140 @@ class PetService : Service() {
         }
         Diag.record(this, "spawnAll 完成，成功 ${held.size} 只")
 
+        // ---- v1.9：传感器（倾斜漂移 + 摇一摇）、电池感知、天气 ----
+        setupSensors()
+        setupBattery()
+
         // 打个招呼
         handler.postDelayed({ sayFrom("greet", force = true) }, 1600L)
+    }
+
+    // ---------------------------------------------------------------- v1.9 传感器
+
+    /** 注册/重建加速度计监听。没有该传感器的机型静默降级（倾斜/摇一摇失效，其它功能照旧） */
+    private fun setupSensors() {
+        try {
+            sensors?.stop()
+        } catch (_: Throwable) {
+        }
+        val s = Sensors(this)
+        if (s.start()) {
+            s.onShake = { dx, dy, power -> onShakeThrow(dx, dy, power) }
+            sensors = s
+            Diag.record(this, "加速度计已就绪（倾斜控制=${Prefs.tiltOn(this)} 摇一摇=${Prefs.shakeOn(this)}）")
+        } else {
+            sensors = null
+        }
+    }
+
+    /** 摇一摇：把甩动变成一次抛掷（走现成抛体物理：撞边反弹 + 落地摩擦 + Q 弹 + 振动全套） */
+    private fun onShakeThrow(dx: Double, dy: Double, power: Double) {
+        if (!Prefs.shakeOn(this)) return
+        val pet = held.firstOrNull()?.pet ?: return
+        val len = Math.hypot(dx, dy)
+        val ux = if (len > 1e-3) dx / len else 0.0
+        val uy = if (len > 1e-3) dy / len else 1.0   // 纯前后甩时默认往上抛
+        val base = 900.0 + 900.0 * power
+        val speed = (base * (cfg?.physics?.throwPower ?: 1.0)).coerceAtMost(Physics.MAX_THROW_SPEED)
+        lastInteractMs = SystemClock.uptimeMillis()
+        pet.shakeThrow(ux * speed, uy * speed)
+        if (Random.nextDouble() < 0.5) sayFrom("drag")
+    }
+
+    // ---------------------------------------------------------------- v1.9 电池
+
+    /**
+     * 监听电池状态（ACTION_BATTERY_CHANGED 是系统豁免的粘性广播，API 34 也无需注册标志）：
+     * 充电 / 满电 / 低电量（≤15%）三态，切换时冒泡说一句。每 2 分钟最多说一句，不刷屏。
+     */
+    private fun setupBattery() {
+        if (batteryReceiver != null) return
+        batteryReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                handleBattery(intent)
+            }
+        }
+        try {
+            registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        } catch (t: Throwable) {
+            Diag.record(this, "电池广播注册失败", t)
+            batteryReceiver = null
+        }
+    }
+
+    private fun handleBattery(intent: Intent?) {
+        try {
+            val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val pct = if (level < 0 || scale <= 0) 0 else level * 100 / scale
+            val state = when {
+                plugged != 0 && pct >= 99 -> 2   // 满电
+                plugged != 0 -> 1                // 充电中
+                pct in 1..15 -> 3               // 低电量
+                else -> 0                       // 正常
+            }
+            if (state == lastBatteryState) return
+            lastBatteryState = state
+            if (state == 0) return
+            val now = SystemClock.uptimeMillis()
+            if (!Prefs.bubbleOn(this)) return
+            if (now - lastBatterySpeechMs < 120_000L) return
+            lastBatterySpeechMs = now
+            val category = when (state) {
+                1 -> "battery-charge"
+                2 -> "battery-full"
+                else -> "battery-low"
+            }
+            // 延迟 3.5 秒再开口：spawn 时的 1.6s 打招呼先落地，电池句排在它后面；
+            // 等 3.5 秒内状态又变了就跳过（以最新状态为准）
+            val captured = state
+            handler.postDelayed({
+                if (lastBatteryState == captured) sayFrom(category, force = true)
+            }, 3500L)
+        } catch (t: Throwable) {
+            Diag.record(this, "电池台词失败", t)
+        }
+    }
+
+    // ---------------------------------------------------------------- v1.9 投喂 / 醒来
+
+    /** 被点一下叫醒（Pet.onTap 里先醒来再回调这里） */
+    private fun onPetWoken(pet: Pet) {
+        say(pet, lines?.pick("wake") ?: "呼～刚在梦里有鱼干呢")
+    }
+
+    /** 投喂：播「吃什么」动画 + 加好感度；升级时 3 秒后再冒一句「升级台词」 */
+    private fun feedPet(pet: Pet) {
+        try {
+            val now = SystemClock.uptimeMillis()
+            if (now - Prefs.lastFeedMs(this) < Prefs.FEED_COOLDOWN_MS) {
+                say(pet, "刚吃过还没消化呢🥢")
+                return
+            }
+            Prefs.setLastFeedMs(this, now)
+            val oldLv = Prefs.affinityLevel(this)
+            Prefs.addAffinity(this, 5)
+            val newLv = Prefs.affinityLevel(this)
+            lastInteractMs = now
+            val foodName = pet.feed()
+            val l = lines
+            if (foodName != null) {
+                val base = l?.pick("feed") ?: "嗯嗯～好吃"
+                say(pet, base.replace("{food}", foodName).replace("{lv}", newLv.toString()))
+            } else {
+                say(pet, "鱼干都吃完啦")
+            }
+            if (newLv > oldLv) {
+                handler.postDelayed({
+                    if (held.any { it.pet === pet }) {
+                        say(pet, l?.pick("feed_up") ?: "Lv.${newLv}！我更喜欢你了～")
+                    }
+                }, 3000L)
+            }
+        } catch (t: Throwable) {
+            Diag.record(this, "投喂失败", t)
+        }
     }
 
     private fun teardown() {
@@ -346,6 +508,20 @@ class PetService : Service() {
             }
         }
         held.clear()
+        // v1.9：传感器与电池监听一并拆掉，避免泄漏
+        try {
+            sensors?.stop()
+        } catch (_: Throwable) {
+        }
+        sensors = null
+        batteryReceiver?.let { r ->
+            try {
+                unregisterReceiver(r)
+            } catch (_: Throwable) {
+            }
+        }
+        batteryReceiver = null
+        lastBatteryState = -1
     }
 
     // ------------------------------------------------------------ 台词气泡
@@ -560,6 +736,43 @@ class PetService : Service() {
             // 一小时以上没人理：换成更小声的「busy」嘟囔
             sayFrom(if (idle > 600_000L) "busy" else "idle")
         }
+
+        // ---- v1.9 梦话：任何一只睡着的宠物，每 45 秒冒一句梦话（只冒泡，不换动画） ----
+        // 台词库没有「dream」分类（旧版 lines.json）时用内置兜底，保证功能不缺席
+        if (Prefs.bubbleOn(this) && now - lastDreamMs > 45_000L) {
+            for (h in held) {
+                val pet = h.pet
+                if (!pet.sleeping) continue
+                val text = lines?.pick("dream") ?: DREAM_FALLBACK.random()
+                lastDreamMs = now
+                say(pet, text)
+                break
+            }
+        }
+
+        // ---- v1.9 天气（opt-in）：开了才请求，30 分钟一次，失败静默 ----
+        if (
+            Prefs.weatherOn(this) &&
+            Prefs.weatherCity(this).isNotBlank() &&
+            now - lastWeatherMs > 1_800_000L
+        ) {
+            lastWeatherMs = now
+            val city = Prefs.weatherCity(this)
+            Weather.fetch(this, city) { rep ->
+                if (stopped) return@fetch
+                val r = rep
+                val p = held.firstOrNull()?.pet ?: return@fetch
+                if (r != null && Prefs.bubbleOn(this)) {
+                    val base = lines?.pick("weather") ?: ""
+                    val text = if (base.isNotBlank()) {
+                        base.replace("{temp}", r.temp.toString()).replace("{desc}", r.desc)
+                    } else {
+                        "现在${r.temp}°C · ${r.desc}"
+                    }
+                    say(p, text)
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------ 长按动作菜单
@@ -686,6 +899,24 @@ class PetService : Service() {
                 ?.actions?.randomOrNull()
                 ?.let { slug -> pet.playAction(slug) }
         }
+
+        // ---- v1.9 睡觉 / 叫醒 / 投喂 ----
+        addRow(if (pet.sleeping) "☀️ 叫醒她" else "💤 让她睡觉") {
+            dismissMenu()
+            if (pet.sleeping) {
+                pet.wakeUp()
+                onPetWoken(pet)
+            } else {
+                pet.goSleep()
+                say(pet, lines?.pick("sleep") ?: "我去睡啦，替你看桌面💤")
+            }
+            lastInteractMs = SystemClock.uptimeMillis()
+        }
+        addRow("🐟 投喂小鱼干 · 好感 Lv.${Prefs.affinityLevel(this)}") {
+            dismissMenu()
+            feedPet(pet)
+        }
+
         addRow("↺ 回到初始位置") {
             dismissMenu()
             pet.resetPosition()
@@ -728,8 +959,14 @@ class PetService : Service() {
     private val tickRunnable = object : Runnable {
         override fun run() {
             var active = false
+            val s = sensors
             for (h in held) {
                 try {
+                    // v1.9：把最新倾斜重力向量喂给每只宠物（未开传感器时保持 0，自动回落固定重力）
+                    if (s != null && s.available) {
+                        h.pet.tiltX = s.sx
+                        h.pet.tiltY = s.sy
+                    }
                     if (h.pet.tick()) active = true
                 } catch (t: Throwable) {
                     Diag.record(this@PetService, "tick 异常", t)
@@ -759,6 +996,7 @@ class PetService : Service() {
     }
 
     override fun onDestroy() {
+        stopped = true
         try {
             teardown()
         } catch (t: Throwable) {

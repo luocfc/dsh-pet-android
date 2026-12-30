@@ -63,6 +63,28 @@ class PetConfig(
     /** slug → 该段动画播一遍的毫秒数（配置缺失时给个保守默认） */
     fun durationOf(slug: String): Int = durations[slug] ?: 9000
 
+    /** 该 slug 是否在任何动画池里（睡觉 / 投喂 / 点播动画用来防「播一段不存在的」） */
+    fun hasSlug(slug: String): Boolean {
+        if (slug.isEmpty()) return false
+        if (slug in idle || slug in turn || slug in drag || slug in clicks) return true
+        for (m in moves) if (m.slug == slug) return true
+        for (c in categories) if (slug in c.actions) return true
+        return false
+    }
+
+    /** 「吃什么」分类里随机挑一段（投喂用）；没有就回 null */
+    fun pickEat(): String? {
+        // 1) 分类 id 里带「吃」（上游就叫「吃什么」）
+        val byId = categories.firstOrNull { it.id.contains("吃") }?.actions
+        if (byId != null && byId.isNotEmpty()) return byId.random()
+        // 2) 兜底：动画名里带「吃」的分类（例如「吃白饭」），按名字找
+        for (c in categories) {
+            val eatActions = c.actions.filter { nameOf(it).contains("吃") }
+            if (eatActions.isNotEmpty()) return eatActions.random()
+        }
+        return null
+    }
+
     companion object {
         /** dsh-pet 的移动距离是「基准宠物宽 462px」下的绝对像素，运行时按 size/462 等比缩放 */
         const val PET_REF_WIDTH = 462.0

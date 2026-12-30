@@ -13,6 +13,11 @@
     <!-- 不需要网络：本 app 完全离线（无 AI、无余额查询） -->
     <!-- 后台保活：申请「忽略电池优化」，减少省电策略把宠物杀掉 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- v1.9：仅「天气」开关打开时才会联网（Open-Meteo，免 key）；默认关，默认仍是零网络 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- v1.9：落地/撞墙的振动反馈（普通权限，装好即有，不弹框） -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:name=".App"
