@@ -29,12 +29,18 @@
 
 ## 下载安装
 
-本仓库的安装包由 GitHub Actions 构建：打开 Actions 里最近一次成功的 `build-apk`，
-在页面底部 Artifacts 下载 `dsh-pet-debug-apk`，解压后安装其中的 APK（480p / 24fps）。
+**本 fork 预发布（手机浏览器一点就能下）**：打开
+[v1.9.1-test](https://github.com/luocfc/dsh-pet-android/releases/tag/v1.9.1-test)，
+在 Assets 里点 `dsh-pet-android-1.9.1-test-debug.apk` 即可下载安装（约 236 MB，480p / 24fps）。
+这是 debug 签名：若已装过原版或其他签名的同包名版本，请先卸载。以后推送 `v*` 标签时，
+Actions 也会自动把 APK 挂到对应 Release。
+
+也可从 Actions 产物拿包：打开最近一次成功的 `build-apk`，在页面底部 Artifacts 下载
+`dsh-pet-debug-apk`，解压后安装其中的 APK。
 
 以下是上游发布版的说明：
 
-到 [Releases](../../releases) 下载对应的 APK，传到手机安装（需允许「安装未知来源应用」）。
+到上游 [Releases](https://github.com/Tony-Chen-Stark/dsh-pet-android/releases) 下载对应的 APK，传到手机安装（需允许「安装未知来源应用」）。
 下面三个版本**功能完全一样**，只差动画素材的分辨率与帧率——按手机新旧挑一个：
 
 | 版本 | 素材分辨率 | 帧率 | 体积 | 适合 |
