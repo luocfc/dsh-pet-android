@@ -15,8 +15,16 @@ data class PetSpec(
     val marginY: Int,
 )
 
-/** moves.actions 里的一条：动画 slug + 距离范围（基准 462px 下的像素） */
-data class MoveAction(val slug: String, val minDist: Double, val maxDist: Double)
+/** moves.actions 里的一条：动画 slug + 距离范围（基准 462px 下的像素）+ 首尾静止秒数 */
+data class MoveAction(
+    val slug: String,
+    val minDist: Double,
+    val maxDist: Double,
+    /** 动作开头多少秒内不位移（起脚），对齐桌面 leadSec */
+    val leadSec: Double = 2.0,
+    /** 动作结尾多少秒前就到位（收脚），对齐桌面 tailSec */
+    val tailSec: Double = 2.0,
+)
 
 /** 随机动作分类（小动作/玩耍/吃什么/时节/文字） */
 data class AnimCategory(
@@ -48,18 +56,83 @@ class PetConfig(
     val weightTurn: Int,
     val weightMove: Int,
     val physics: PhysicsParams,
+    /** 动画名 → 可见范围（assets/sprite-bounds.json） */
+    val spriteBounds: Map<String, SpriteBounds> = emptyMap(),
 ) {
+    private val slugByName: Map<String, String> = names.entries.associate { it.value to it.key }
+
+    /** 按动画名找 slug。slug 随素材批次变化，代码里点名某段动画一律用名字。 */
+    fun slugOf(name: String): String? = slugByName[name]?.takeIf { hasSlug(it) }
+
+    fun boundsOf(slug: String): SpriteBounds = spriteBounds[nameOf(slug)] ?: SpriteBounds.FALLBACK
+
+    fun isNoMirror(slug: String): Boolean = categories.any { it.noMirror && slug in it.actions }
+
     /** slug → 可读动画名（长按菜单里显示） */
     fun nameOf(slug: String): String = names[slug] ?: slug
 
     /** slug → 该段动画播一遍的毫秒数（配置缺失时给个保守默认） */
     fun durationOf(slug: String): Int = durations[slug] ?: 9000
 
+    /** 该 slug 是否在任何动画池里（睡觉 / 投喂 / 点播动画用来防「播一段不存在的」） */
+    fun hasSlug(slug: String): Boolean {
+        if (slug.isEmpty()) return false
+        if (slug in idle || slug in turn || slug in drag || slug in clicks) return true
+        for (m in moves) if (m.slug == slug) return true
+        for (c in categories) if (slug in c.actions) return true
+        return false
+    }
+
+    /** 「吃什么」分类里随机挑一段（投喂用）；没有就回 null */
+    fun pickEat(): String? {
+        // 1) 分类 id 里带「吃」（上游就叫「吃什么」）
+        val byId = categories.firstOrNull { it.id.contains("吃") }?.actions
+        if (byId != null && byId.isNotEmpty()) return byId.random()
+        // 2) 兜底：动画名里带「吃」的分类（例如「吃白饭」），按名字找
+        for (c in categories) {
+            val eatActions = c.actions.filter { nameOf(it).contains("吃") }
+            if (eatActions.isNotEmpty()) return eatActions.random()
+        }
+        return null
+    }
+
     companion object {
         /** dsh-pet 的移动距离是「基准宠物宽 462px」下的绝对像素，运行时按 size/462 等比缩放 */
         const val PET_REF_WIDTH = 462.0
+
+        /** 旧版 gen-config 丢掉了单项 leadSec/tailSec，这里按动画名补回上游的值 */
+        private val KNOWN_TIMING = mapOf("原地左转奔跑" to Pair(1.75, 4.8))
+
         fun load(ctx: Context): PetConfig {
             val text = ctx.assets.open("pet-config.json").bufferedReader().use { it.readText() }
+            val bounds = try {
+                parseBounds(ctx.assets.open("sprite-bounds.json").bufferedReader().use { it.readText() })
+            } catch (t: Throwable) {
+                Diag.record(ctx, "sprite-bounds.json 读取失败", t)
+                emptyMap()
+            }
+            return parse(text, bounds)
+        }
+
+        fun parseBounds(text: String): Map<String, SpriteBounds> {
+            val root = JSONObject(text)
+            val out = HashMap<String, SpriteBounds>()
+            for (name in root.keys()) {
+                val arr = root.optJSONArray(name) ?: continue
+                val starts = ArrayList<Int>()
+                val boxes = ArrayList<SpriteBox>()
+                for (i in 0 until arr.length()) {
+                    val e = arr.optJSONArray(i) ?: continue
+                    if (e.length() < 5) continue
+                    starts.add(e.getInt(0))
+                    boxes.add(SpriteBox(e.getInt(1), e.getInt(2), e.getInt(3), e.getInt(4)))
+                }
+                if (boxes.isNotEmpty()) out[name] = SpriteBounds(starts.toIntArray(), boxes)
+            }
+            return out
+        }
+
+        fun parse(text: String, bounds: Map<String, SpriteBounds> = emptyMap()): PetConfig {
             val root = JSONObject(text)
 
             val pets = ArrayList<PetSpec>()
@@ -96,21 +169,36 @@ class PetConfig(
             var moveMin = 60.0
             var moveMax = 240.0
             var moveMargin = 20.0
+            var moveLead = 2.0
+            var moveTail = 2.0
             val moves = ArrayList<MoveAction>()
             anims.optJSONObject("moves")?.let { mv ->
                 mv.optJSONObject("default")?.let { d ->
                     moveMin = d.optDouble("minDist", moveMin)
                     moveMax = d.optDouble("maxDist", moveMax)
                     moveMargin = d.optDouble("margin", moveMargin)
+                    moveLead = d.optDouble("leadSec", moveLead)
+                    moveTail = d.optDouble("tailSec", moveTail)
                 }
                 mv.optJSONArray("actions")?.let { arr ->
                     for (i in 0 until arr.length()) {
                         val a = arr.getJSONObject(i)
+                        val params = a.optJSONObject("params")
+                        // pet-config 里单项字段可能在顶层，也可能在 params 里（对齐桌面 moveParamsFor）
+                        fun num(key: String, fallback: Double): Double =
+                            when {
+                                a.has(key) -> a.optDouble(key, fallback)
+                                params != null && params.has(key) -> params.optDouble(key, fallback)
+                                else -> fallback
+                            }
+                        val known = KNOWN_TIMING[names[a.optString("name", "")]]
                         moves.add(
                             MoveAction(
                                 slug = a.optString("name", ""),
-                                minDist = a.optJSONObject("params")?.optDouble("minDist", moveMin) ?: moveMin,
-                                maxDist = a.optJSONObject("params")?.optDouble("maxDist", moveMax) ?: moveMax,
+                                minDist = num("minDist", moveMin),
+                                maxDist = num("maxDist", moveMax),
+                                leadSec = num("leadSec", known?.first ?: moveLead),
+                                tailSec = num("tailSec", known?.second ?: moveTail),
                             )
                         )
                     }
@@ -158,6 +246,7 @@ class PetConfig(
                     ceilingBounce = ph.optBoolean("ceilingBounce", true),
                     throwPower = ph.optDouble("throwPower", 1.0),
                 ),
+                spriteBounds = bounds,
             )
             if (cfg.pets.isEmpty()) throw IllegalStateException("pet-config.json 里没有任何宠物")
             if (cfg.idle.isEmpty() && cfg.categories.all { it.actions.isEmpty() }) {

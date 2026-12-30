@@ -3,6 +3,7 @@
 #
 #   ./tools/fetch-and-transcode.sh
 #   WIDTH=640 QUALITY=60 FPS=24 ./tools/fetch-and-transcode.sh
+#   DSH_PET_VERSION=0.4.15 ./tools/fetch-and-transcode.sh   # 固定上游版本
 #
 # 需要：node/npm、ffmpeg（带 libvpx-vp9 解码 + libwebp_anim 编码）
 set -euo pipefail
@@ -13,8 +14,9 @@ cd "$ROOT"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-echo "==> npm pack dsh-pet"
-npm pack dsh-pet --pack-destination "$WORK" >/dev/null
+PKG="dsh-pet${DSH_PET_VERSION:+@$DSH_PET_VERSION}"
+echo "==> npm pack $PKG"
+npm pack "$PKG" --loglevel=error --pack-destination "$WORK" >/dev/null
 TGZ="$(ls "$WORK"/dsh-pet-*.tgz | head -n1)"
 tar -xzf "$TGZ" -C "$WORK"
 

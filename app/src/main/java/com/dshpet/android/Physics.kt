@@ -148,14 +148,28 @@ object Physics {
         return Pair(baseVx / baseSpeed * speed, baseVy / baseSpeed * speed)
     }
 
-    /** 抛体单步积分 + 边界反弹 */
-    fun throwStep(s: Body, dtRaw: Double, b: Bounds, p: PhysicsParams): StepResult {
+    /**
+     * 抛体单步积分 + 边界反弹。
+     *
+     * v1.9 起重力可向量化（`gx, gy`，屏幕系 px/s²）：
+     *  - 默认 (0, gravity) 与旧行为完全一致（固定向下）
+     *  - 接上陀螺仪后 (gx, gy) 可随手机倾斜走（「倾斜控制重力」，上游 physics.tiltGravity）
+     */
+    fun throwStep(
+        s: Body,
+        dtRaw: Double,
+        b: Bounds,
+        p: PhysicsParams,
+        gx: Double = 0.0,
+        gy: Double = p.gravity,
+    ): StepResult {
         val dt = min(max(dtRaw, 0.0), MAX_STEP_DT)
         var x = s.x
         var y = s.y
         var vx = s.vx
         var vy = s.vy
-        vy += p.gravity * dt
+        vx += gx * dt
+        vy += gy * dt
         x += vx * dt
         y += vy * dt
         var bounced = false

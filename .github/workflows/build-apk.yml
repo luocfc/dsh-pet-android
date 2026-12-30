@@ -1,0 +1,109 @@
+name: build-apk
+
+on:
+  push:
+  workflow_dispatch:
+
+# tag 推送时需要把 APK 挂到 Release，所以写 contents
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DSH_PET_VERSION: 0.4.15
+  WIDTH: 480
+  FPS: 24
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # 直接使用 runner 预装的 Android SDK 和 sdkmanager
+      - name: 准备 Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          if [ ! -d "$SDK/platforms/android-34" ] || [ ! -d "$SDK/build-tools/34.0.0" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0"
+          fi
+          echo "sdk.dir=$SDK" > local.properties
+
+      - name: 读取素材缓存
+        id: assets
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/src/main/assets/webp
+            anim-map.json
+            generated-assets
+          key: assets-${{ env.DSH_PET_VERSION }}-${{ env.WIDTH }}-${{ env.FPS }}-${{ hashFiles('tools/*.mjs', 'tools/*.sh', 'app/src/main/assets/sprite-bounds.json') }}
+
+      - name: 还原素材（从上游 dsh-pet 转码）
+        if: steps.assets.outputs.cache-hit != 'true'
+        run: |
+          command -v ffmpeg > /dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+          bash tools/fetch-and-transcode.sh
+          mkdir -p generated-assets
+          cp app/src/main/assets/pet-config.json app/src/main/assets/sprite-bounds.json generated-assets/
+
+      - name: 校验素材与配置
+        run: |
+          cp generated-assets/*.json app/src/main/assets/
+          node tools/check-config.mjs
+          node -e '
+            const fs = require("fs");
+            const c = JSON.parse(fs.readFileSync("app/src/main/assets/pet-config.json", "utf8"));
+            const bad = Object.keys(c.names).filter(s => !c.durations[s] || !fs.existsSync(`app/src/main/assets/webp/${s}.webp`));
+            if (bad.length || !c.animations.moves.actions.length) { console.error("素材不完整:", bad); process.exit(1); }
+            console.log("素材齐全:", Object.keys(c.names).length, "段");
+          '
+
+      # 本 App 没有原生库，同一个 APK 可直接装在 arm64 设备上
+      - name: 测试并构建 debug APK
+        run: bash gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-pet-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      # 推送 v* tag 时，把 APK 直接挂到同名 Release（手机浏览器一点就能下）
+      - name: 挂到 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APK="dsh-pet-android-${TAG}-debug.apk"
+          cp app/build/outputs/apk/debug/*.apk "$APK"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "$TAG" \
+              --prerelease \
+              --notes "自动构建的 debug 签名 APK。若已安装其他签名的同包名版本，请先卸载再安装。"
+          fi
+          gh release upload "$TAG" "$APK" --clobber

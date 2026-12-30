@@ -29,3 +29,5 @@ for (const c of cfg.animations?.categories ?? []) {
 const m = re => Object.keys(expect).filter(s => re.test(s)).map(s => s + '->' + (Object.entries(map).find(([n]) => n === s)?.[1].file));
 console.log('文件名含「点击回应」的: ' + m(/^点击回应/).join(', '));
 console.log('文件名含「待机/转向/拖拽/移动」的: ' + m(/待机|转向|拖拽/).join(', '));
+
+if (bad.length > 0) process.exit(1);

@@ -124,6 +124,9 @@ class Lines private constructor(
         val CATEGORY_ORDER = listOf(
             "greet", "idle", "tapped", "drag", "morning", "noon",
             "night", "late", "edge", "summon", "busy",
+            // v1.9（battery-* 沿用用户自定义文件里的既有 kebab 命名）
+            "sleep", "wake", "dream", "feed", "feed_up",
+            "battery-charge", "battery-full", "battery-low", "weather",
         )
 
         private val LABELS = mapOf(
@@ -131,6 +134,11 @@ class Lines private constructor(
             "drag" to "被拖／甩出", "morning" to "早上", "noon" to "中午",
             "night" to "晚上", "late" to "深夜", "edge" to "贴边躲藏",
             "summon" to "让她说句话", "busy" to "久没人理",
+            // v1.9
+            "sleep" to "入睡", "wake" to "被叫醒", "dream" to "梦话",
+            "feed" to "投喂", "feed_up" to "好感升级",
+            "battery-charge" to "充电中", "battery-full" to "满电", "battery-low" to "低电量",
+            "weather" to "天气",
         )
 
         fun labelOf(category: String): String = LABELS[category] ?: category

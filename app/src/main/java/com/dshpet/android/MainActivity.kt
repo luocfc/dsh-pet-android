@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
+import android.widget.EditText
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -46,6 +47,16 @@ class MainActivity : Activity() {
     private lateinit var btnLinesImport: TextView
     private lateinit var btnLinesReload: TextView
 
+    // v1.9 新增
+    private lateinit var btnTilt: TextView
+    private lateinit var btnShake: TextView
+    private lateinit var btnHaptic: TextView
+    private lateinit var btnBattery: TextView
+    private lateinit var btnWeather: TextView
+    private lateinit var inputWeatherCity: EditText
+    private lateinit var btnWeatherCitySave: TextView
+    private lateinit var tvAffinity: TextView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -67,6 +78,14 @@ class MainActivity : Activity() {
         btnLinesExport = findViewById(R.id.btnLinesExport)
         btnLinesImport = findViewById(R.id.btnLinesImport)
         btnLinesReload = findViewById(R.id.btnLinesReload)
+        btnTilt = findViewById(R.id.btnTilt)
+        btnShake = findViewById(R.id.btnShake)
+        btnHaptic = findViewById(R.id.btnHaptic)
+        btnBattery = findViewById(R.id.btnBattery)
+        btnWeather = findViewById(R.id.btnWeather)
+        inputWeatherCity = findViewById(R.id.inputWeatherCity)
+        btnWeatherCitySave = findViewById(R.id.btnWeatherCitySave)
+        tvAffinity = findViewById(R.id.tvAffinity)
 
         // 宠物名字来自 pet-config.json（现在是「大肥鱼」）
         try {
@@ -207,6 +226,62 @@ class MainActivity : Activity() {
                 Toast.makeText(this, getString(R.string.lines_reload_fail), Toast.LENGTH_LONG).show()
             }
             refreshLines()
+        }
+
+        // ---- v1.9 陀螺仪倾斜 / 摇一摇 / 振动 ----
+        // 这些开关在 spawn 时读取（传感器与电池监听按需注册），改了要重建才生效。
+        btnTilt.setOnClickListener {
+            val on = !Prefs.tiltOn(this)
+            Prefs.setTiltOn(this, on)
+            chipToggle(btnTilt, on)
+            reloadIfRunning()
+        }
+        btnShake.setOnClickListener {
+            val on = !Prefs.shakeOn(this)
+            Prefs.setShakeOn(this, on)
+            chipToggle(btnShake, on)
+            reloadIfRunning()
+        }
+        btnHaptic.setOnClickListener {
+            val on = !Prefs.hapticOn(this)
+            Prefs.setHapticOn(this, on)
+            chipToggle(btnHaptic, on)
+            reloadIfRunning()
+        }
+        btnBattery.setOnClickListener {
+            val on = !Prefs.batteryOn(this)
+            Prefs.setBatteryOn(this, on)
+            chipToggle(btnBattery, on)
+            reloadIfRunning()
+        }
+
+        // ---- v1.9 天气（opt-in 联网）----
+        btnWeather.setOnClickListener {
+            val on = !Prefs.weatherOn(this)
+            Prefs.setWeatherOn(this, on)
+            chipToggle(btnWeather, on)
+        }
+        fun saveWeatherCity() {
+            val city = inputWeatherCity.text?.toString()?.trim().orEmpty()
+            if (city.isEmpty()) {
+                Toast.makeText(this, getString(R.string.weather_city_empty), Toast.LENGTH_SHORT).show()
+                return
+            }
+            Prefs.setWeatherCity(this, city)
+            Toast.makeText(this, getString(R.string.weather_city_saved, city), Toast.LENGTH_SHORT).show()
+        }
+        btnWeatherCitySave.setOnClickListener {
+            saveWeatherCity()
+            Sfx.press()
+        }
+        inputWeatherCity.setOnEditorActionListener { v, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                saveWeatherCity()
+                v.clearFocus()
+                true
+            } else {
+                false
+            }
         }
 
         findViewById<TextView>(R.id.btnStart).setOnClickListener {
@@ -386,6 +461,18 @@ class MainActivity : Activity() {
         chipToggle(btnEdge, Prefs.edgeHideOn(this))
         chipPets(Prefs.petCount(this))
         chipToggle(btnKeepAlive, Prefs.keepAlive(this))
+
+        // v1.9 新增开关 + 好感度
+        chipToggle(btnTilt, Prefs.tiltOn(this))
+        chipToggle(btnShake, Prefs.shakeOn(this))
+        chipToggle(btnHaptic, Prefs.hapticOn(this))
+        chipToggle(btnBattery, Prefs.batteryOn(this))
+        chipToggle(btnWeather, Prefs.weatherOn(this))
+        val city = Prefs.weatherCity(this)
+        if (inputWeatherCity.text?.toString().orEmpty() != city) {
+            inputWeatherCity.setText(city)
+        }
+        tvAffinity.text = getString(R.string.feed_value, Prefs.affinityLevel(this))
     }
 
     /**
